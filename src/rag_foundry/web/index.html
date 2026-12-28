@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAG Foundry — Technical Documentation Workbench</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">RF</div>
+      <div>
+        <h1>RAG Foundry</h1>
+        <p class="subtitle">pgvector Hybrid Retrieval &middot; Reranking &middot; Multi-Turn LangGraph &middot; SSE Streaming</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="status-pills" id="health-pills">
+        <span class="pill pill-muted">Connecting...</span>
+      </div>
+      <button type="button" class="theme-toggle" id="theme-toggle-btn" aria-label="Toggle color theme">Dark mode</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="playground" role="tab" aria-selected="true">Playground</button>
+    <button class="tab" data-tab="corpus" role="tab" aria-selected="false">Corpus Explorer</button>
+    <button class="tab" data-tab="traces" role="tab" aria-selected="false">Query Traces</button>
+    <button class="tab" data-tab="eval" role="tab" aria-selected="false">Evaluation</button>
+  </nav>
+
+  <main class="container">
+    <!-- Playground Tab -->
+    <section id="tab-playground" class="tab-panel active">
+      <div class="card query-card">
+        <div class="session-bar">
+          <div class="badge-group">
+            <span class="pill pill-accent mono" id="session-id-badge">session: new</span>
+            <span class="pill pill-muted" id="turn-count-badge">0 turn(s)</span>
+          </div>
+          <button type="button" class="btn-secondary" id="reset-session-btn">New Session</button>
+        </div>
+
+        <div id="conversation-log" class="conversation-log hidden"></div>
+
+        <div class="preset-bar">
+          <span class="label">Quick examples:</span>
+          <button type="button" class="chip" data-preset="hnsw">ADR: pgvector HNSW</button>
+          <button type="button" class="chip" data-preset="bronze_turn1">Turn 1: Bronze Layer</button>
+          <button type="button" class="chip" data-preset="bronze_followup">Turn 2: Follow-up Retention</button>
+          <button type="button" class="chip" data-preset="multi">Multi-doc: INC-2026-0914</button>
+          <button type="button" class="chip" data-preset="kms_public">ACL Denied: KMS (public)</button>
+          <button type="button" class="chip" data-preset="kms_security">ACL Allowed: KMS (security)</button>
+          <button type="button" class="chip" data-preset="unanswerable">Abstain: Unanswerable</button>
+        </div>
+
+        <form id="query-form">
+          <label class="field-label" for="query-input">Technical Question (supports multi-turn follow-ups)</label>
+          <textarea
+            id="query-input"
+            rows="3"
+            placeholder="Ask about Nimbus architecture, error codes, SLAs, DR failover, schema evolution, or FinOps guardrails..."
+            required
+          ></textarea>
+
+          <div class="controls-grid">
+            <div>
+              <label class="field-label" for="mode-select">Retrieval Mode</label>
+              <select id="mode-select">
+                <option value="hybrid_rrf" selected>hybrid_rrf (pgvector + FTS + RRF)</option>
+                <option value="vector_only">vector_only (pgvector cosine)</option>
+                <option value="fts_only">fts_only (PostgreSQL ts_rank_cd)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="category-select">Category Filter</label>
+              <select id="category-select">
+                <option value="">All categories</option>
+                <option value="architecture">architecture</option>
+                <option value="runbook">runbook</option>
+                <option value="adr">adr</option>
+                <option value="governance">governance</option>
+                <option value="finops">finops</option>
+                <option value="api">api</option>
+                <option value="postmortem">postmortem</option>
+                <option value="security">security</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="topk-input">Top-K</label>
+              <input id="topk-input" type="number" min="1" max="20" value="5" />
+            </div>
+          </div>
+
+          <div class="toggles-row">
+            <div class="acl-row">
+              <span class="field-label">Caller ACL Tags:</span>
+              <label class="check"><input type="checkbox" name="acl" value="public" checked /> public</label>
+              <label class="check"><input type="checkbox" name="acl" value="engineering" /> engineering</label>
+              <label class="check"><input type="checkbox" name="acl" value="sre" /> sre</label>
+              <label class="check"><input type="checkbox" name="acl" value="security" /> security</label>
+              <label class="check"><input type="checkbox" name="acl" value="finops" /> finops</label>
+              <label class="check"><input type="checkbox" name="acl" value="admin" /> admin</label>
+            </div>
+            <div class="feature-toggles">
+              <label class="check"><input type="checkbox" id="rerank-toggle" checked /> Enable Reranker</label>
+              <label class="check"><input type="checkbox" id="stream-toggle" checked /> Streaming SSE</label>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn-primary" id="submit-btn">Run Corrective RAG</button>
+            <span id="query-status" class="muted"></span>
+          </div>
+        </form>
+      </div>
+
+      <div id="result-area" class="result-grid hidden">
+        <div class="card">
+          <div class="card-header">
+            <h2>Grounded Answer</h2>
+            <div id="answer-badges" class="badge-group"></div>
+          </div>
+          <div id="standalone-banner" class="rewrite-box hidden"></div>
+          <div id="abstention-banner" class="alert-warn hidden"></div>
+          <div id="answer-body" class="answer-body"></div>
+          <div class="citations-section">
+            <h3>Verified Citations</h3>
+            <div id="citations-list" class="badge-group"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>LangGraph Trace &amp; Telemetry</h2>
+            <span id="trace-id-label" class="mono muted"></span>
+          </div>
+          <div id="node-path" class="node-flow"></div>
+          <div class="metrics-strip" id="telemetry-metrics"></div>
+          <div id="rewrite-box" class="rewrite-box hidden"></div>
+          <table class="mini-table" id="latency-table">
+            <thead>
+              <tr><th>Node Step</th><th>Latency (ms)</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <div class="card full-width">
+          <div class="card-header">
+            <h2>Retrieved Evidence Chunks</h2>
+            <span id="chunk-count-label" class="muted"></span>
+          </div>
+          <div id="chunks-list" class="chunks-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Corpus Tab -->
+    <section id="tab-corpus" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>Indexed Corpus</h2>
+          <button type="button" class="btn-secondary" id="refresh-corpus-btn">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="corpus-table">
+            <thead>
+              <tr>
+                <th>Doc ID</th>
+                <th>Title</th>
+                <th>Category</th>
+                <th>ACL Tags</th>
+                <th>Version</th>
+                <th>Chunks</th>
+                <th>Content Hash</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Traces Tab -->
+    <section id="tab-traces" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>Recent Query Traces</h2>
+          <button type="button" class="btn-secondary" id="refresh-traces-btn">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="traces-table">
+            <thead>
+              <tr>
+                <th>Query</th>
+                <th>Session</th>
+                <th>Mode</th>
+                <th>Rerank</th>
+                <th>ACL</th>
+                <th>Abstained</th>
+                <th>Citations</th>
+                <th>Retries</th>
+                <th>Latency (ms)</th>
+                <th>Tokens / Cost</th>
+                <th>Path</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Eval Tab -->
+    <section id="tab-eval" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Latest Evaluation Comparison</h2>
+            <p class="muted" id="eval-group-label"></p>
+          </div>
+          <button type="button" class="btn-secondary" id="refresh-eval-btn">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="eval-table">
+            <thead>
+              <tr>
+                <th>Retrieval Mode</th>
+                <th>Rerank</th>
+                <th>Hit@K</th>
+                <th>Recall@K</th>
+                <th>MRR</th>
+                <th>Fact Recall</th>
+                <th>Citation Validity</th>
+                <th>Abstention Acc</th>
+                <th>P50 (ms)</th>
+                <th>P95 (ms)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
