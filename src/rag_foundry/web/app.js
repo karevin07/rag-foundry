@@ -1,4 +1,6 @@
 (() => {
+  const IS_STATIC_DEMO = Boolean(window.RAG_FOUNDRY_STATIC_DEMO && window.RAGFoundryDemo);
+
   const PRESETS = {
     hnsw: {
       query: "Why did ADR-007 select pgvector HNSW instead of IVFFlat, and what m and ef_search values are standardized?",
@@ -105,19 +107,45 @@
     if (tabName === "eval") loadEval();
   }
 
+  function initDemoBanner() {
+    if (!IS_STATIC_DEMO || document.getElementById("demo-notice")) return;
+    const main = document.querySelector("main.container");
+    if (!main) return;
+    const banner = el("div", "demo-notice");
+    banner.id = "demo-notice";
+    banner.appendChild(el("strong", "", "Static Demo Mode: "));
+    banner.appendChild(
+      document.createTextNode(
+        "Running an offline browser Mock engine (hybrid RRF, heuristic reranker, ACL isolation, multi-turn rewriting, and simulated SSE) with zero API keys. For live PostgreSQL pgvector HNSW and OpenAI/Gemini providers, run locally via "
+      )
+    );
+    const link = el("a", "", "Docker Compose Quickstart");
+    link.href = "https://github.com/karevin07/rag-foundry#quickstart-docker-compose";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    banner.appendChild(link);
+    banner.appendChild(document.createTextNode("."));
+    main.insertBefore(banner, main.firstChild);
+  }
+
   async function loadHealth() {
     const container = document.getElementById("health-pills");
     try {
-      const res = await fetch("/health");
-      const data = await res.json();
+      const data = IS_STATIC_DEMO
+        ? await window.RAGFoundryDemo.getHealth()
+        : await (await fetch("/health")).json();
       clear(container);
-      container.appendChild(
-        el(
-          "span",
-          `pill ${data.database_connected ? "pill-ok" : "pill-err"}`,
-          data.database_connected ? "DB Connected" : "DB Offline"
-        )
-      );
+      if (IS_STATIC_DEMO) {
+        container.appendChild(el("span", "pill pill-accent", "Static Demo"));
+      } else {
+        container.appendChild(
+          el(
+            "span",
+            `pill ${data.database_connected ? "pill-ok" : "pill-err"}`,
+            data.database_connected ? "DB Connected" : "DB Offline"
+          )
+        );
+      }
       container.appendChild(
         el(
           "span",
@@ -129,7 +157,9 @@
       container.appendChild(el("span", "pill pill-accent", `Embed: ${data.embedding_provider}`));
     } catch {
       clear(container);
-      container.appendChild(el("span", "pill pill-err", "API Unreachable"));
+      container.appendChild(
+        el("span", "pill pill-err", IS_STATIC_DEMO ? "Snapshot Load Failed" : "API Unreachable")
+      );
     }
   }
 
@@ -324,8 +354,42 @@
     updateSessionUI();
   }
 
+  function handleStreamNodeComplete(parsed, payload, statusEl) {
+    renderNodePath(parsed.node_path || []);
+    const latBody = document.querySelector("#latency-table tbody");
+    const tr = el("tr");
+    tr.appendChild(el("td", "mono", parsed.node));
+    tr.appendChild(el("td", "mono", Number(parsed.latency_ms || 0).toFixed(2)));
+    latBody.appendChild(tr);
+    if (parsed.standalone_query && parsed.standalone_query !== payload.query) {
+      const sb = document.getElementById("standalone-banner");
+      sb.textContent = `Contextualized standalone query: ${parsed.standalone_query}`;
+      sb.classList.remove("hidden");
+    }
+    statusEl.textContent = `Completed node: ${parsed.node}`;
+  }
+
   async function runStreamingQuery(payload, statusEl) {
     prepareStreamingResultView();
+    if (IS_STATIC_DEMO) {
+      let finalData = null;
+      await window.RAGFoundryDemo.runQueryStream(payload, {
+        onNodeComplete: (parsed) => handleStreamNodeComplete(parsed, payload, statusEl),
+        onAnswerDelta: (parsed) => {
+          document.getElementById("answer-body").textContent += parsed.delta || "";
+        },
+        onFinal: (parsed) => {
+          finalData = parsed;
+        },
+      });
+      if (finalData) {
+        renderResult(finalData);
+        recordConversationTurn(payload.query, finalData.answer);
+        statusEl.textContent = `Streamed (local mock) in ${finalData.total_latency_ms.toFixed(1)} ms`;
+      }
+      return;
+    }
+
     const res = await fetch("/api/v1/query/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -362,18 +426,7 @@
 
         const parsed = JSON.parse(dataLine);
         if (eventName === "node_complete") {
-          renderNodePath(parsed.node_path || []);
-          const latBody = document.querySelector("#latency-table tbody");
-          const tr = el("tr");
-          tr.appendChild(el("td", "mono", parsed.node));
-          tr.appendChild(el("td", "mono", Number(parsed.latency_ms || 0).toFixed(2)));
-          latBody.appendChild(tr);
-          if (parsed.standalone_query && parsed.standalone_query !== payload.query) {
-            const sb = document.getElementById("standalone-banner");
-            sb.textContent = `Contextualized standalone query: ${parsed.standalone_query}`;
-            sb.classList.remove("hidden");
-          }
-          statusEl.textContent = `Completed node: ${parsed.node}`;
+          handleStreamNodeComplete(parsed, payload, statusEl);
         } else if (eventName === "answer_delta") {
           document.getElementById("answer-body").textContent += parsed.delta || "";
         } else if (eventName === "final") {
@@ -409,21 +462,30 @@
     const useStream = document.getElementById("stream-toggle").checked;
 
     btn.disabled = true;
-    statusEl.textContent = useStream ? "Opening SSE stream..." : "Executing LangGraph workflow...";
+    statusEl.textContent = useStream
+      ? IS_STATIC_DEMO
+        ? "Simulating SSE stream locally..."
+        : "Opening SSE stream..."
+      : "Executing LangGraph workflow...";
     try {
       if (useStream) {
         await runStreamingQuery(payload, statusEl);
       } else {
-        const res = await fetch("/api/v1/query", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({ detail: res.statusText }));
-          throw new Error(err.detail || "Query failed");
+        let data;
+        if (IS_STATIC_DEMO) {
+          data = await window.RAGFoundryDemo.runQuery(payload);
+        } else {
+          const res = await fetch("/api/v1/query", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({ detail: res.statusText }));
+            throw new Error(err.detail || "Query failed");
+          }
+          data = await res.json();
         }
-        const data = await res.json();
         renderResult(data);
         recordConversationTurn(payload.query, data.answer);
         statusEl.textContent = `Done in ${data.total_latency_ms.toFixed(1)} ms`;
@@ -439,8 +501,9 @@
   async function loadCorpus() {
     const body = document.querySelector("#corpus-table tbody");
     clear(body);
-    const res = await fetch("/api/v1/documents");
-    const data = await res.json();
+    const data = IS_STATIC_DEMO
+      ? await window.RAGFoundryDemo.getDocuments()
+      : await (await fetch("/api/v1/documents")).json();
     if (!data.documents.length) {
       const tr = el("tr");
       const td = el("td", "muted", "No documents ingested yet.");
@@ -465,8 +528,9 @@
   async function loadTraces() {
     const body = document.querySelector("#traces-table tbody");
     clear(body);
-    const res = await fetch("/api/v1/traces?limit=30");
-    const data = await res.json();
+    const data = IS_STATIC_DEMO
+      ? await window.RAGFoundryDemo.getTraces(30)
+      : await (await fetch("/api/v1/traces?limit=30")).json();
     if (!data.traces.length) {
       const tr = el("tr");
       const td = el("td", "muted", "No query traces recorded yet.");
@@ -496,8 +560,9 @@
     const label = document.getElementById("eval-group-label");
     const body = document.querySelector("#eval-table tbody");
     clear(body);
-    const res = await fetch("/api/v1/eval/latest");
-    const data = await res.json();
+    const data = IS_STATIC_DEMO
+      ? await window.RAGFoundryDemo.getEvalLatest()
+      : await (await fetch("/api/v1/eval/latest")).json();
     if (!data.runs.length) {
       label.textContent = "No evaluation runs stored yet. Run: rag-foundry eval --compare";
       const tr = el("tr");
@@ -579,6 +644,7 @@
   });
 
   initTheme();
+  initDemoBanner();
   updateSessionUI();
   loadHealth();
 })();

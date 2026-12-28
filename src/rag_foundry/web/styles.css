@@ -253,6 +253,27 @@ body {
   padding: 1.25rem 1.5rem 2.25rem;
 }
 
+.demo-notice {
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 0.65rem 0.95rem;
+  margin-bottom: 1rem;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.demo-notice strong {
+  color: var(--accent-fg);
+}
+
+.demo-notice a {
+  color: var(--accent-fg);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
 .tab-panel {
   display: none;
 }

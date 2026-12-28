@@ -237,6 +237,42 @@ def eval_command(
         typer.echo(f"\nrun_group_id={payload['run_group_id']} persisted={persist}")
 
 
+@app.command("export-demo")
+def export_demo_command(
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Output directory for static demo bundle.")
+    ] = Path("_site"),
+    docs: Annotated[Path, typer.Option("--docs", help="Path to Markdown corpus directory.")] = Path(
+        "data/sample_docs"
+    ),
+    dataset: Annotated[Path, typer.Option("--dataset", help="Path to golden dataset JSON.")] = Path(
+        "eval/golden_dataset.json"
+    ),
+    top_k: Annotated[int, typer.Option("--top-k", help="Top-K cutoff for eval summary.")] = 5,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON export summary.")] = False,
+) -> None:
+    """Export an offline static mock demo site for GitHub Pages (no PostgreSQL required)."""
+    from rag_foundry.demo_export import export_static_demo
+
+    summary = export_static_demo(
+        output_dir=output,
+        docs_path=docs,
+        dataset_path=dataset,
+        top_k=top_k,
+    )
+    if json_output:
+        typer.echo(json.dumps(summary, indent=2))
+    else:
+        size_kb = summary["snapshot_bytes"] / 1024.0
+        typer.echo(
+            f"Exported static demo to {summary['output_dir']}: "
+            f"docs={summary['document_count']}, chunks={summary['chunk_count']}, "
+            f"eval_modes={len(summary['eval_modes'])}, "
+            f"seed_traces={summary['seed_trace_count']}, "
+            f"snapshot={size_kb:.1f} KiB"
+        )
+
+
 def main() -> None:
     """Console entry point."""
     app()
