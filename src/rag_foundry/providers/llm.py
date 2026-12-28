@@ -15,11 +15,12 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from rag_foundry.config import Settings
 from rag_foundry.providers.text_features import (
     canonical_concepts,
+    contains_cjk,
+    contextualize_followup_query,
     expand_query_terms,
     extract_config_keys,
     extract_identifiers,
     extract_salient_tokens,
-    is_followup_query,
 )
 
 _CHUNK_BLOCK_RE = re.compile(
@@ -116,35 +117,8 @@ def _concept_coverage(
 
 
 def _contextualize_query_offline(query: str, history_block: str) -> str:
-    """Rewrite pronoun-heavy follow-up queries using the most recent user turn."""
-    if not history_block or not is_followup_query(query):
-        return query
-
-    user_turns: list[str] = []
-    for line in history_block.splitlines():
-        stripped = line.strip()
-        if stripped.lower().startswith("user:"):
-            user_turns.append(stripped[5:].strip())
-    if not user_turns:
-        return query
-
-    last_user_query = user_turns[-1]
-    prior_ids = extract_identifiers(last_user_query)
-    prior_keys = extract_config_keys(last_user_query)
-    prior_terms = extract_salient_tokens(last_user_query, drop_brand_noise=True)
-
-    current_terms = set(extract_salient_tokens(query, drop_brand_noise=True))
-    anchors: list[str] = []
-    for item in [*prior_ids, *prior_keys, *prior_terms]:
-        norm = item.lower()
-        if norm not in current_terms and norm not in anchors:
-            anchors.append(norm)
-        if len(anchors) >= 4:
-            break
-
-    if not anchors:
-        return query
-    return f"{' '.join(anchors)} {query}".strip()
+    """Rewrite pronoun-heavy EN/zh-TW follow-up queries using the most recent user turn."""
+    return contextualize_followup_query(query, history_block)
 
 
 def _clean_candidate_line(raw_part: str) -> str | None:
@@ -314,6 +288,9 @@ class GroundedMockChatModel(BaseChatModel):
         query_keys = set(extract_config_keys(query))
         query_acronyms = set(re.findall(r"\b[A-Z]{2,6}\b", query))
         short_params = set(re.findall(r"\b([a-z])\s+(?:and|or|values|=)\b", query.lower()))
+        short_params.update(
+            re.findall(r"(?<![a-z0-9])([a-z])\s*(?:與|和|及|跟|參數|數值|值)", query.lower())
+        )
         wants_code = any(cue in query.lower() for cue in ("command", "cli", "sql", "syntax"))
 
         candidates: list[tuple[float, str, str, str]] = []
@@ -403,6 +380,7 @@ class GroundedMockChatModel(BaseChatModel):
                 if len(selected) >= 6:
                     break
 
+        is_zh = contains_cjk(query)
         if not selected:
             first_block = blocks[0]
             fallback = ""
@@ -413,11 +391,19 @@ class GroundedMockChatModel(BaseChatModel):
                     break
             if not fallback:
                 fallback = first_block.body.strip()[:260]
-            return (
-                f"Based on the retrieved documentation:\n- {fallback} [{first_block.citation_id}]"
+            header = (
+                "根據檢索到的 Nimbus 技術文件："
+                if is_zh
+                else "Based on the retrieved documentation:"
             )
+            return f"{header}\n- {fallback} [{first_block.citation_id}]"
 
-        lines = ["Based on the retrieved Nimbus documentation:"]
+        intro = (
+            "根據您有權存取的 Nimbus 技術文件，整理關鍵規範與原文依據如下："
+            if is_zh
+            else "Based on the retrieved Nimbus documentation:"
+        )
+        lines = [intro]
         for _doc_id, citation_id, sentence in selected:
             compact = sentence.rstrip(".")
             lines.append(f"- {compact}. [{citation_id}]")

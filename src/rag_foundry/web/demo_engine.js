@@ -1,6 +1,7 @@
 (() => {
   const SNAPSHOT_URL = "./demo-data/snapshot.json";
   const TOKEN_RE = /[a-zA-Z0-9]+/g;
+  const CJK_RE = /[\u4e00-\u9fff]/;
   const IDENTIFIER_RE = /\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b/g;
   const CONFIG_KEY_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;
   const CITATION_RE = /\[([a-zA-Z0-9][a-zA-Z0-9._-]*#\d+)\]/g;
@@ -53,9 +54,22 @@
     return tok;
   }
 
-  function extractRawTokens(text) {
+  function containsCjk(text) {
+    return CJK_RE.test(String(text || ""));
+  }
+
+  function extractAsciiTokens(text) {
     const matches = String(text || "").match(TOKEN_RE);
     return matches ? matches.map((m) => m.toLowerCase()) : [];
+  }
+
+  function extractRawTokens(text) {
+    const ascii = extractAsciiTokens(text);
+    if (state && state.lex && typeof state.lex.extractZhBridgeTokens === "function") {
+      const zh = state.lex.extractZhBridgeTokens(text);
+      if (zh.length) return ascii.concat(zh);
+    }
+    return ascii;
   }
 
   function extractIdentifiers(text) {
@@ -125,6 +139,10 @@
     const stopwords = new Set(lexicon.stopwords || []);
     const brandNoise = new Set(lexicon.brand_noise_words || []);
     const conceptGroups = lexicon.concept_groups || {};
+    const zhTermBridges = lexicon.zh_term_bridges || {};
+    const zhBridgeKeysDesc = Object.keys(zhTermBridges).sort((a, b) => b.length - a.length);
+    const zhFollowupPrefixes = lexicon.zh_followup_prefixes || [];
+    const zhFollowupPronouns = lexicon.zh_followup_pronouns || [];
     const tokenToConcept = new Map();
 
     Object.entries(conceptGroups).forEach(([concept, words]) => {
@@ -133,9 +151,30 @@
       });
     });
 
+    function extractZhBridgeTokens(text) {
+      const raw = String(text || "");
+      if (!containsCjk(raw) || !zhBridgeKeysDesc.length) return [];
+      let remaining = raw;
+      const bridged = [];
+      for (const zhTerm of zhBridgeKeysDesc) {
+        if (remaining.includes(zhTerm)) {
+          const mapped = zhTermBridges[zhTerm] || [];
+          mapped.forEach((tok) => bridged.push(tok));
+          remaining = remaining.split(zhTerm).join(" ".repeat(zhTerm.length));
+        }
+      }
+      return bridged;
+    }
+
+    function tokensFromText(text) {
+      const ascii = extractAsciiTokens(text);
+      const zh = extractZhBridgeTokens(text);
+      return zh.length ? ascii.concat(zh) : ascii;
+    }
+
     function extractSalientTokens(text, dropBrandNoise = false) {
       const out = [];
-      extractRawTokens(text).forEach((raw) => {
+      tokensFromText(text).forEach((raw) => {
         if (raw.length < 2 && !/^\d+$/.test(raw)) return;
         if (stopwords.has(raw)) return;
         if (dropBrandNoise && brandNoise.has(raw)) return;
@@ -146,7 +185,7 @@
 
     function canonicalConcepts(text) {
       const concepts = new Set();
-      extractRawTokens(text).forEach((raw) => {
+      tokensFromText(text).forEach((raw) => {
         const stemmed = stemToken(raw);
         if (tokenToConcept.has(raw)) concepts.add(tokenToConcept.get(raw));
         else if (tokenToConcept.has(stemmed)) concepts.add(tokenToConcept.get(stemmed));
@@ -168,12 +207,17 @@
       if (FOLLOWUP_PHRASE_RE.test(stripped)) return true;
       if (FOLLOWUP_PRONOUN_RE.test(stripped)) return true;
       const salient = extractSalientTokens(stripped, true);
+      if (containsCjk(stripped)) {
+        if (zhFollowupPrefixes.some((p) => stripped.startsWith(p))) return true;
+        if (zhFollowupPronouns.some((p) => stripped.includes(p))) return true;
+        if (salient.length > 0 && salient.length <= 2 && stripped.length <= 18) return true;
+      }
       return salient.length > 0 && salient.length <= 3 && stripped.split(/\s+/).length <= 7;
     }
 
     function expandQueryTerms(query, maxTerms = 12) {
       const seen = [];
-      for (const raw of extractRawTokens(query)) {
+      for (const raw of tokensFromText(query)) {
         if (stopwords.has(raw) || (raw.length < 2 && !/^\d+$/.test(raw))) continue;
         if (!seen.includes(raw)) seen.push(raw);
         const concept = tokenToConcept.get(raw) || tokenToConcept.get(stemToken(raw));
@@ -189,7 +233,7 @@
 
     function querySparseVector(query) {
       const counts = {};
-      extractRawTokens(query).forEach((raw) => {
+      tokensFromText(query).forEach((raw) => {
         if (raw.length < 2 && !/^\d+$/.test(raw)) return;
         if (stopwords.has(raw)) return;
         const stemmed = stemToken(raw);
@@ -201,6 +245,7 @@
     return {
       stopwords,
       brandNoise,
+      extractZhBridgeTokens,
       extractSalientTokens,
       canonicalConcepts,
       isFollowupQuery,
@@ -637,6 +682,10 @@
     while ((spMatch = shortParamRe.exec(loweredQuery)) !== null) {
       shortParams.add(spMatch[1]);
     }
+    const zhShortParamRe = /(?:^|[^a-z0-9])([a-z])\s*(?:與|和|及|跟|參數|數值|值)/g;
+    while ((spMatch = zhShortParamRe.exec(loweredQuery)) !== null) {
+      shortParams.add(spMatch[1]);
+    }
     const wantsCode = ["command", "cli", "sql", "syntax"].some((cue) => loweredQuery.includes(cue));
 
     const candidates = [];
@@ -734,6 +783,7 @@
       }
     }
 
+    const isZh = containsCjk(query);
     if (!selected.length) {
       const first = chunks[0];
       let fallback = "";
@@ -745,10 +795,14 @@
         }
       }
       if (!fallback) fallback = first.content.trim().slice(0, 260);
-      return `Based on the retrieved documentation:\n- ${fallback} [${first.citation_id}]`;
+      const header = isZh ? "根據檢索到的 Nimbus 技術文件：" : "Based on the retrieved documentation:";
+      return `${header}\n- ${fallback} [${first.citation_id}]`;
     }
 
-    const lines = ["Based on the retrieved Nimbus documentation:"];
+    const intro = isZh
+      ? "根據您有權存取的 Nimbus 技術文件，整理關鍵規範與原文依據如下："
+      : "Based on the retrieved Nimbus documentation:";
+    const lines = [intro];
     selected.forEach((item) => {
       lines.push(`- ${item.text.replace(/\.+$/, "")}. [${item.citationId}]`);
     });
@@ -972,9 +1026,10 @@
       const tAbs = performance.now();
       abstained = true;
       abstentionReason = grade.reason;
-      answer =
-        "I cannot answer this question from the documentation you are authorized to access. " +
-        `Reason: ${grade.reason}`;
+      answer = containsCjk(query)
+        ? `無法從您目前權限可存取的技術文件中找到足夠依據來回答此問題（為避免幻覺已明確拒答）。原因：${grade.reason}`
+        : "I cannot answer this question from the documentation you are authorized to access. " +
+          `Reason: ${grade.reason}`;
       recordStep("abstain", performance.now() - tAbs, 0, 0, {
         standalone_query: standaloneQuery,
         rewritten_query: rewrittenQuery,

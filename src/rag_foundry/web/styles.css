@@ -201,6 +201,34 @@ body {
   color: var(--muted);
 }
 
+.lang-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-alt);
+}
+
+.lang-btn {
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+  padding: 0.25rem 0.62rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lang-btn:hover {
+  color: var(--accent-fg);
+}
+
+.lang-btn.active {
+  background: var(--accent-bg);
+  color: var(--accent-fg);
+}
+
 .theme-toggle {
   background: var(--surface);
   color: var(--text-secondary);

@@ -18,7 +18,11 @@ from rag_foundry.db.models import QueryTrace
 from rag_foundry.graph.citations import verify_citations
 from rag_foundry.graph.state import RAGState
 from rag_foundry.providers.pricing import estimate_cost_usd
-from rag_foundry.providers.text_features import canonical_concepts, extract_salient_tokens
+from rag_foundry.providers.text_features import (
+    canonical_concepts,
+    contains_cjk,
+    extract_salient_tokens,
+)
 from rag_foundry.retrieval.reranker import Reranker, build_reranker
 from rag_foundry.retrieval.types import RetrievalMode, RetrievedChunk, Retriever
 
@@ -379,10 +383,16 @@ def build_rag_graph(
     def abstain(state: RAGState) -> dict[str, Any]:
         t0 = time.perf_counter()
         reason = state.get("grade_reason") or "Insufficient grounded evidence in accessible corpus."
-        answer = (
-            "I cannot answer this question from the documentation you are authorized to access. "
-            f"Reason: {reason}"
-        )
+        if contains_cjk(state.get("query", "")):
+            answer = (
+                "無法從您目前權限可存取的技術文件中找到足夠依據來回答此問題"
+                f"（為避免幻覺已明確拒答）。原因：{reason}"
+            )
+        else:
+            answer = (
+                "I cannot answer this question from the documentation you are authorized to "
+                f"access. Reason: {reason}"
+            )
         telemetry = _record_step(
             state,
             "abstain",
