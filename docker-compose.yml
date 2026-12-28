@@ -1,0 +1,53 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-rag_foundry}
+      POSTGRES_USER: ${POSTGRES_USER:-rag_foundry}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag_foundry_dev}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag_foundry} -d ${POSTGRES_DB:-rag_foundry}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    # Intentionally no host port mapping: database is reachable only inside the Docker network.
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${APP_PORT:-8084}:8084"
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8084
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-rag_foundry}:${POSTGRES_PASSWORD:-rag_foundry_dev}@db:5432/${POSTGRES_DB:-rag_foundry}
+      API_TOKEN: ${API_TOKEN:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-mock}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-384}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.0-flash}
+      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-models/text-embedding-004}
+      RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-5}
+      RRF_K: ${RRF_K:-60}
+      RERANKER_PROVIDER: ${RERANKER_PROVIDER:-heuristic}
+      RERANK_CANDIDATE_MULTIPLIER: ${RERANK_CANDIDATE_MULTIPLIER:-3}
+      CONVERSATION_HISTORY_TURNS: ${CONVERSATION_HISTORY_TURNS:-5}
+      CHUNK_SIZE: ${CHUNK_SIZE:-750}
+      CHUNK_OVERLAP: ${CHUNK_OVERLAP:-120}
+      MAX_QUERY_RETRIES: ${MAX_QUERY_RETRIES:-1}
+
+volumes:
+  pgdata:

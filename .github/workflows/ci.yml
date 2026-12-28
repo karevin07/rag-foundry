@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Lint with ruff
+        run: uv run ruff check .
+      - name: Check formatting
+        run: uv run ruff format --check .
+      - name: Run unit tests
+        run: uv run pytest
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: rag_foundry_test
+          POSTGRES_USER: rag_foundry
+          POSTGRES_PASSWORD: rag_foundry_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rag_foundry -d rag_foundry_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://rag_foundry:rag_foundry_ci_password@127.0.0.1:5432/rag_foundry_test
+      TEST_DATABASE_URL: postgresql+psycopg://rag_foundry:rag_foundry_ci_password@127.0.0.1:5432/rag_foundry_test
+      LLM_PROVIDER: mock
+      EMBEDDING_PROVIDER: mock
+      EMBEDDING_DIM: "384"
+      RERANKER_PROVIDER: heuristic
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Run Alembic migrations
+        run: uv run alembic upgrade head
+      - name: Run Postgres integration tests
+        run: uv run pytest tests/test_postgres_integration.py -v
+      - name: Ingest sample corpus
+        run: uv run rag-foundry ingest data/sample_docs --json
+      - name: Run retrieval comparison evaluation
+        run: uv run rag-foundry eval --compare
