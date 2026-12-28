@@ -1,0 +1,284 @@
+[
+  {
+    "id": "q01-single-lakehouse-compaction",
+    "type": "single_doc",
+    "query": "What is the Iceberg rewrite_data_files compaction trigger threshold and maximum concurrent tasks?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-arch-lakehouse"],
+    "expected_facts": ["500", "8"],
+    "should_abstain": false
+  },
+  {
+    "id": "q02-single-kafka-sla",
+    "type": "single_doc",
+    "query": "What is the Kafka ingestion lag paging threshold and the Airflow hourly DAG SLA timeout?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-runbook-streaming-sla"],
+    "expected_facts": ["120 seconds", "15 minutes"],
+    "should_abstain": false
+  },
+  {
+    "id": "q03-single-pgvector-hnsw",
+    "type": "single_doc",
+    "query": "Why did ADR-007 select pgvector HNSW instead of IVFFlat, and what m and ef_search values are standardized?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-adr-pgvector"],
+    "expected_facts": ["m = 16", "100"],
+    "should_abstain": false
+  },
+  {
+    "id": "q04-single-data-quality-table",
+    "type": "single_doc",
+    "query": "What are the thresholds for SLO-DQ-01 null rate and SLO-DQ-04 monthly freshness error budget?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-spec-data-quality"],
+    "expected_facts": ["0.5%", "43 minutes"],
+    "should_abstain": false
+  },
+  {
+    "id": "q05-semantic-privacy-paraphrase",
+    "type": "semantic_paraphrase",
+    "query": "How do we safeguard personal customer details via irreversible anonymization during promotion?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-gov-rbac-pii"],
+    "expected_facts": ["HMAC-SHA256", "30 calendar days"],
+    "should_abstain": false
+  },
+  {
+    "id": "q06-semantic-cloud-expense",
+    "type": "semantic_paraphrase",
+    "query": "What automatic spending safeguards stop runaway monthly billing expenses?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-finops-guardrails"],
+    "expected_facts": ["95%", "100%"],
+    "should_abstain": false
+  },
+  {
+    "id": "q07-semantic-breaking-field-removal",
+    "type": "semantic_paraphrase",
+    "query": "Why does the platform forbid breaking column deletions and narrowing numeric field types?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-adr-schema-evolution"],
+    "expected_facts": ["BACKWARD_TRANSITIVE", "14"],
+    "should_abstain": false
+  },
+  {
+    "id": "q08-semantic-outage-cutover",
+    "type": "semantic_paraphrase",
+    "query": "How quickly must regional outage recovery restore service and prevent split-brain writes during cutover?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-runbook-dr-failover"],
+    "expected_facts": ["15 minutes", "NIM-DR-FENCE-01"],
+    "should_abstain": false
+  },
+  {
+    "id": "q09-semantic-vector-footprint",
+    "type": "semantic_paraphrase",
+    "query": "How does shrinking vector dimensions reduce memory footprint and cut recurring indexing expenses?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-finops-rag-serving"],
+    "expected_facts": ["75%", "82%"],
+    "should_abstain": false
+  },
+  {
+    "id": "q10-semantic-silent-corruption",
+    "type": "semantic_paraphrase",
+    "query": "How are silent missing values and volume anomalies isolated before corrupting dashboards?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-spec-data-quality"],
+    "expected_facts": ["silver_quarantine", "25%"],
+    "should_abstain": false
+  },
+  {
+    "id": "q11-exact-error-4291",
+    "type": "exact_identifier",
+    "query": "What does error code NIM-ERR-4291 mean and how should clients retry HTTP 429?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-api-ratelimit"],
+    "expected_facts": ["NIM-ERR-4291", "500 ms"],
+    "should_abstain": false
+  },
+  {
+    "id": "q12-exact-incident-0914",
+    "type": "exact_identifier",
+    "query": "What caused incident INC-2026-0914 and how long did the outage last?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-pm-2026-09"],
+    "expected_facts": ["47 minutes", "4,200"],
+    "should_abstain": false
+  },
+  {
+    "id": "q13-exact-schema-4091",
+    "type": "exact_identifier",
+    "query": "When does CI emit NIM-SCH-4091 during nimbus-schema verify checks?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-adr-schema-evolution"],
+    "expected_facts": ["NIM-SCH-4091", "BACKWARD_TRANSITIVE"],
+    "should_abstain": false
+  },
+  {
+    "id": "q14-exact-dr-fence",
+    "type": "exact_identifier",
+    "query": "What does NIM-DR-FENCE-01 enforce when running nimbus-dr promote on eu-central-1?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-runbook-dr-failover"],
+    "expected_facts": ["NIM-DR-FENCE-01", "us-west-2"],
+    "should_abstain": false
+  },
+  {
+    "id": "q15-exact-config-ef-search",
+    "type": "exact_identifier",
+    "query": "What value is configured for hnsw.ef_search and ef_construction in ix_document_chunks_embedding_hnsw?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-adr-pgvector"],
+    "expected_facts": ["100", "64"],
+    "should_abstain": false
+  },
+  {
+    "id": "q16-exact-reranker-cost",
+    "type": "exact_identifier",
+    "query": "What is the added latency and per-query cost when RERANKER_PROVIDER=llm uses the 3x top_k candidate pool?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-finops-rag-serving"],
+    "expected_facts": ["180 ms", "0.0004"],
+    "should_abstain": false
+  },
+  {
+    "id": "q17-multi-compaction-postmortem",
+    "type": "multi_doc",
+    "query": "How did the INC-2026-0914 compaction storm change Iceberg max_concurrent_tasks and lakehouse backfill isolation?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-arch-lakehouse", "nim-pm-2026-09"],
+    "expected_facts": ["max_concurrent_tasks", "30 days"],
+    "should_abstain": false
+  },
+  {
+    "id": "q18-multi-lag-ratelimit",
+    "type": "multi_doc",
+    "query": "How do Kafka lag triage procedures and API Gateway throttling protect cluster ingress at 25,000 events/sec?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-runbook-streaming-sla", "nim-api-ratelimit"],
+    "expected_facts": ["25,000 events/sec", "NIM-ERR-4292"],
+    "should_abstain": false
+  },
+  {
+    "id": "q19-multi-cost-rerank-guardrails",
+    "type": "multi_doc",
+    "query": "How do FinOps RAG serving budgets combine with MAX_QUERY_RETRIES=1 guardrails to cap LLM spend?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-finops-guardrails", "nim-finops-rag-serving"],
+    "expected_facts": ["150", "query_traces"],
+    "should_abstain": false
+  },
+  {
+    "id": "q20-multiturn-bronze-retention",
+    "type": "multi_turn",
+    "chat_history": [
+      {
+        "role": "user",
+        "content": "Summarize the Nimbus Bronze layer storage specifications."
+      },
+      {
+        "role": "assistant",
+        "content": "Bronze stores append-only Parquet payloads partitioned by event_date and source_tenant at 128 MB to 256 MB."
+      }
+    ],
+    "query": "What about its retention window?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-arch-lakehouse"],
+    "expected_facts": ["90 days"],
+    "should_abstain": false
+  },
+  {
+    "id": "q21-multiturn-kms-quorum",
+    "type": "multi_turn",
+    "chat_history": [
+      {
+        "role": "user",
+        "content": "Explain the break-glass KMS vault credential workflow."
+      },
+      {
+        "role": "assistant",
+        "content": "Break-glass access targets kms-prod-vault-01 under strict dual-custody rules."
+      }
+    ],
+    "query": "Does that require quorum approval and what is the maximum TTL?",
+    "acl_tags": ["security"],
+    "expected_doc_ids": ["nim-sec-breakglass"],
+    "expected_facts": ["2-of-3", "45 minutes"],
+    "should_abstain": false
+  },
+  {
+    "id": "q22-multiturn-dr-rpo",
+    "type": "multi_turn",
+    "chat_history": [
+      {
+        "role": "user",
+        "content": "How does multi-region DR failover promote the eu-central-1 warm standby?"
+      },
+      {
+        "role": "assistant",
+        "content": "Operators activate NIM-DR-FENCE-01 before promoting eu-central-1."
+      }
+    ],
+    "query": "What is its RTO and RPO target?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": ["nim-runbook-dr-failover"],
+    "expected_facts": ["15 minutes", "5 minutes"],
+    "should_abstain": false
+  },
+  {
+    "id": "q23-acl-contracts-authorized",
+    "type": "acl_authorized",
+    "query": "What is the committed-use cloud discount under contract VND-CLOUD-2027 and the internal Silver chargeback rate?",
+    "acl_tags": ["finops"],
+    "expected_doc_ids": ["nim-finops-contracts"],
+    "expected_facts": ["34%", "0.021"],
+    "should_abstain": false
+  },
+  {
+    "id": "q24-acl-kms-denied",
+    "type": "acl_denied",
+    "query": "What is the quorum approval requirement and maximum session TTL for break-glass KMS vault access?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": [],
+    "expected_facts": [],
+    "should_abstain": true
+  },
+  {
+    "id": "q25-acl-contracts-denied",
+    "type": "acl_denied",
+    "query": "What is the committed-use cloud discount under contract VND-CLOUD-2027 and the internal Silver chargeback rate?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": [],
+    "expected_facts": [],
+    "should_abstain": true
+  },
+  {
+    "id": "q26-unanswerable-payroll",
+    "type": "unanswerable",
+    "query": "How is employee payroll bonus calculation automated inside Snowflake stored procedures?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": [],
+    "expected_facts": [],
+    "should_abstain": true
+  },
+  {
+    "id": "q27-unanswerable-graphql",
+    "type": "unanswerable",
+    "query": "What Kubernetes HorizontalPodAutoscaler CPU target scales the GraphQL federation router?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": [],
+    "expected_facts": [],
+    "should_abstain": true
+  },
+  {
+    "id": "q28-unanswerable-vpn",
+    "type": "unanswerable",
+    "query": "Which WireGuard mesh subnet CIDR range connects Tokyo office laptops to the HR intranet?",
+    "acl_tags": ["public"],
+    "expected_doc_ids": [],
+    "expected_facts": [],
+    "should_abstain": true
+  }
+]
