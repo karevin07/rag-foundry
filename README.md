@@ -1,10 +1,12 @@
 # RAG Foundry
 
+**English** | [繁體中文](README.zh-TW.md)
+
 Production-grade technical documentation **RAG + LangGraph** workbench powered by **PostgreSQL 16 (`pgvector`) hybrid retrieval**, **two-stage reranking**, **multi-turn query contextualization**, **SSE live streaming**, **grounded inline citations**, **SQL-level ACL enforcement**, and **automated evaluation**.
 
 Everything runs **100% offline with zero API keys** using deterministic feature-hashing embeddings, a heuristic reranker, and a grounded mock chat model — and switches cleanly to **OpenAI** or **Gemini** via environment variables.
 
-> **Live Demo (GitHub Pages):** [https://karevin07.github.io/rag-foundry/](https://karevin07.github.io/rag-foundry/) — Runs an offline, zero-install browser **Mock engine** (hybrid RRF, heuristic reranker, ACL isolation, multi-turn rewriting, simulated SSE, and the 28-case evaluation table). For live **PostgreSQL 16 (`pgvector` HNSW)** and **OpenAI / Gemini** providers, launch locally with [Docker Compose](#quickstart-docker-compose).
+> **Live Demo (GitHub Pages):** [https://karevin07.github.io/rag-foundry/](https://karevin07.github.io/rag-foundry/) ([繁體中文 `?lang=zh-TW`](https://karevin07.github.io/rag-foundry/?lang=zh-TW)) — Runs an offline, zero-install browser **Mock engine** (hybrid RRF, heuristic reranker, ACL isolation, multi-turn rewriting, **cross-lingual Traditional Chinese querying**, simulated SSE, and the 28-case evaluation table). For live **PostgreSQL 16 (`pgvector` HNSW)** and **OpenAI / Gemini** providers, launch locally with [Docker Compose](#quickstart-docker-compose).
 
 ![RAG Foundry Playground — Hybrid Retrieval, Reranking, Grounded Citations & LangGraph Trace](docs/screenshots/playground-rag.png)
 
@@ -47,7 +49,7 @@ flowchart TD
 - **Multi-Turn Context Rewriting**: Passing `conversation_id` automatically loads recent turns from `query_traces` (or accepts explicit `chat_history`) and rewrites pronoun-heavy follow-ups (e.g., `"What about its retention window?"`) into a self-contained `standalone_query` used across retrieval, reranking, grading, and cited generation.
 - **SSE Live Streaming & Request Telemetry**: `POST /api/v1/query/stream` streams `node_complete` (with node latencies), `answer_delta`, and `final` events while persisting traces to PostgreSQL. `X-Request-ID` middleware echoes/generates correlation IDs alongside structured single-line JSON query logs.
 - **Corrective RAG + Grounded Citations**: Bounds rewrite retries to `MAX_QUERY_RETRIES=1`, explicitly abstains when accessible evidence is insufficient, strips formatted `Section:` headers during mock fact extraction, and verifies every inline `[doc_id#chunk_idx]` post-generation.
-- **Zero-Build Interactive Web UI (`GET /`)**: Single-page static HTML/CSS/JS workbench with a clean **Light theme by default** (plus optional Dark toggle), multi-turn session history & Reset button, Streaming SSE toggle, Enable Reranker toggle, live LangGraph node highlighting, clickable citation-to-chunk links displaying `vector / fts / rrf / rerank` scores, Corpus Explorer, Query Traces, and 4-mode Evaluation dashboard.
+- **Zero-Build Bilingual Web UI (`GET /`) & Cross-Lingual zh-TW Queries**: Single-page static HTML/CSS/JS workbench with a clean **Light theme by default** (plus optional Dark toggle) and **`EN / 繁中` language switcher** (`?lang=zh-TW` and `localStorage`). Shares a Traditional Chinese engineering term bridge (`ZH_TERM_BRIDGES`) and Chinese follow-up detector across Python and the static demo so Chinese questions retrieve English docs with verified inline citations.
 - **Automated 4-Mode Evaluation Suite**: 28-case benchmark (`eval/golden_dataset.json`) spanning single-doc lookups, pure semantic paraphrases, exact error/config identifiers, multi-doc synthesis, multi-turn follow-ups, ACL allowed/denied pairs, and unanswerable abstention cases — measuring `Hit@K`, `Recall@K`, `MRR`, **`Fact Recall`**, `Citation Validity`, `Abstention Accuracy`, and `P50/P95 Latency`.
 
 ## Web UI Screenshots
