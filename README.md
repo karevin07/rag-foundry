@@ -4,6 +4,8 @@ Production-grade technical documentation **RAG + LangGraph** workbench powered b
 
 Everything runs **100% offline with zero API keys** using deterministic feature-hashing embeddings, a heuristic reranker, and a grounded mock chat model — and switches cleanly to **OpenAI** or **Gemini** via environment variables.
 
+> **Live Demo (GitHub Pages):** [https://karevin07.github.io/rag-foundry/](https://karevin07.github.io/rag-foundry/) — Runs an offline, zero-install browser **Mock engine** (hybrid RRF, heuristic reranker, ACL isolation, multi-turn rewriting, simulated SSE, and the 28-case evaluation table). For live **PostgreSQL 16 (`pgvector` HNSW)** and **OpenAI / Gemini** providers, launch locally with [Docker Compose](#quickstart-docker-compose).
+
 ![RAG Foundry Playground — Hybrid Retrieval, Reranking, Grounded Citations & LangGraph Trace](docs/screenshots/playground-rag.png)
 
 ## Architecture
@@ -151,6 +153,8 @@ rag-foundry query "QUESTION" [--mode hybrid_rrf]     # Run single or multi-turn 
             [--acl public] [--category ...] [--top-k 5] [--persist/--no-persist] [--json]
 rag-foundry eval [--mode hybrid_rrf_rerank] [--compare]  # 4-mode benchmark -> eval_runs
             [--dataset eval/golden_dataset.json] [--top-k 5] [--output FILE] [--json]
+rag-foundry export-demo [--output _site]             # Build static mock demo for GitHub Pages
+            [--docs data/sample_docs] [--dataset eval/golden_dataset.json] [--top-k 5] [--json]
 ```
 
 ## HTTP API Reference
@@ -198,8 +202,9 @@ src/rag_foundry/
   ingestion/            Frontmatter parser, structure-aware chunker, idempotent pipeline
   providers/            Switchable mock/OpenAI/Gemini embeddings, chat models, pricing
   retrieval/            pgvector + FTS + RRF hybrid retriever, Heuristic/LLM/NoOp rerankers
-  web/                  Pure static HTML/CSS/JS workbench (multi-turn, SSE, 4-score chunks)
+  web/                  Pure static HTML/CSS/JS workbench + browser demo_engine.js
   cli.py                Typer CLI entry point
+  demo_export.py        Offline static demo exporter for GitHub Pages
 tests/                  Unit, workflow, reranker, SSE/API, and live Postgres integration tests
 ```
 
