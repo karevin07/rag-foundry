@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from rag_foundry import __version__
 from rag_foundry.api.auth import verify_write_token
 from rag_foundry.api.repository import AppRepository, PostgresRepository
 from rag_foundry.api.schemas import (
@@ -113,7 +114,7 @@ def create_app(
 
     app = FastAPI(
         title="RAG Foundry API",
-        version="0.2.0",
+        version=__version__,
         description=(
             "Production-grade technical documentation RAG + LangGraph platform "
             "powered by PostgreSQL pgvector hybrid retrieval, reranking, multi-turn "
