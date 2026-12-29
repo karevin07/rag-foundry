@@ -596,6 +596,100 @@
     applyLanguageUI();
   }
 
+  const INLINE_TOKEN_RE = /(\*\*[^*]+\*\*|`[^`]+`|\[[a-zA-Z0-9][a-zA-Z0-9._-]*#\d+\])/g;
+
+  function focusChunkByCitationId(citationId) {
+    const card = document.querySelector(`[data-citation-id="${CSS.escape(citationId)}"]`);
+    if (card) {
+      card.open = true;
+      document
+        .querySelectorAll("details.chunk-card")
+        .forEach((c) => c.classList.remove("highlight"));
+      card.classList.add("highlight");
+      card.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  function stripInlineMarkdown(text) {
+    return String(text || "")
+      .replace(/\*\*/g, "")
+      .replace(/`/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function appendInlineMarkdown(parent, text, options = {}) {
+    const { clickableCitations = true, validCitationSet = null, allowBold = true } = options;
+    const raw = String(text || "");
+    const pattern = new RegExp(INLINE_TOKEN_RE.source, "g");
+    let lastIdx = 0;
+    let match;
+    while ((match = pattern.exec(raw)) !== null) {
+      if (match.index > lastIdx) {
+        parent.appendChild(document.createTextNode(raw.slice(lastIdx, match.index)));
+      }
+      const token = match[0];
+      if (allowBold && token.startsWith("**") && token.endsWith("**") && token.length > 4) {
+        const strong = el("strong");
+        appendInlineMarkdown(strong, token.slice(2, -2), {
+          clickableCitations,
+          validCitationSet,
+          allowBold: false,
+        });
+        parent.appendChild(strong);
+      } else if (token.startsWith("`") && token.endsWith("`") && token.length > 2) {
+        parent.appendChild(el("code", "", token.slice(1, -1)));
+      } else if (token.startsWith("[") && token.endsWith("]")) {
+        const cid = token.slice(1, -1);
+        const isValid = validCitationSet ? validCitationSet.has(cid) : true;
+        const btn = el("button", `inline-cite${isValid ? "" : " invalid"}`, cid);
+        btn.type = "button";
+        if (clickableCitations) {
+          btn.addEventListener("click", () => focusChunkByCitationId(cid));
+        } else {
+          btn.disabled = true;
+        }
+        parent.appendChild(btn);
+      } else {
+        parent.appendChild(document.createTextNode(token));
+      }
+      lastIdx = match.index + token.length;
+    }
+    if (lastIdx < raw.length) {
+      parent.appendChild(document.createTextNode(raw.slice(lastIdx)));
+    }
+  }
+
+  function renderAnswerMarkdown(container, rawText, options = {}) {
+    clear(container);
+    const lines = String(rawText || "").split(/\r?\n/);
+    let currentList = null;
+    let hasLead = false;
+
+    lines.forEach((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        currentList = null;
+        return;
+      }
+      if (/^[-*]\s+/.test(trimmed)) {
+        if (!currentList) {
+          currentList = el("ul", "answer-list");
+          container.appendChild(currentList);
+        }
+        const li = el("li");
+        appendInlineMarkdown(li, trimmed.replace(/^[-*]\s+/, ""), options);
+        currentList.appendChild(li);
+      } else {
+        currentList = null;
+        const p = el("p", hasLead ? "answer-para" : "answer-lead");
+        hasLead = true;
+        appendInlineMarkdown(p, trimmed, options);
+        container.appendChild(p);
+      }
+    });
+  }
+
   function updateSessionUI() {
     const dict = t();
     document.getElementById("session-id-badge").textContent =
@@ -611,7 +705,8 @@
     log.classList.remove("hidden");
     conversationHistory.forEach((msg) => {
       const prefix = msg.role === "user" ? dict.youPrefix : dict.assistantPrefix;
-      const snippet = msg.content.length > 260 ? `${msg.content.slice(0, 260)}...` : msg.content;
+      const cleanContent = stripInlineMarkdown(msg.content);
+      const snippet = cleanContent.length > 260 ? `${cleanContent.slice(0, 260)}...` : cleanContent;
       log.appendChild(el("div", `chat-msg ${msg.role}`, `${prefix}${snippet}`));
     });
     log.scrollTop = log.scrollHeight;
@@ -741,7 +836,13 @@
       abstentionBanner.classList.add("hidden");
     }
 
-    document.getElementById("answer-body").textContent = data.answer;
+    const validCitationSet = new Set(
+      (data.citations || []).filter((cite) => cite.valid).map((cite) => cite.citation_id)
+    );
+    renderAnswerMarkdown(document.getElementById("answer-body"), data.answer, {
+      clickableCitations: true,
+      validCitationSet,
+    });
 
     const citeList = document.getElementById("citations-list");
     clear(citeList);
@@ -757,17 +858,7 @@
           `[${cite.citation_id}] ${cite.valid ? dict.citeValid : dict.citeInvalid}`
         );
         btn.type = "button";
-        btn.addEventListener("click", () => {
-          const card = document.querySelector(`[data-citation-id="${CSS.escape(cite.citation_id)}"]`);
-          if (card) {
-            card.open = true;
-            document
-              .querySelectorAll("details.chunk-card")
-              .forEach((c) => c.classList.remove("highlight"));
-            card.classList.add("highlight");
-            card.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
-        });
+        btn.addEventListener("click", () => focusChunkByCitationId(cite.citation_id));
         citeList.appendChild(btn);
       });
     }
@@ -862,12 +953,17 @@
   async function runStreamingQuery(payload, statusEl) {
     const dict = t();
     prepareStreamingResultView();
+    const answerBody = document.getElementById("answer-body");
+    let streamedAnswerText = "";
     if (IS_STATIC_DEMO) {
       let finalData = null;
       await window.RAGFoundryDemo.runQueryStream(payload, {
         onNodeComplete: (parsed) => handleStreamNodeComplete(parsed, payload, statusEl),
         onAnswerDelta: (parsed) => {
-          document.getElementById("answer-body").textContent += parsed.delta || "";
+          streamedAnswerText += parsed.delta || "";
+          renderAnswerMarkdown(answerBody, streamedAnswerText, {
+            clickableCitations: false,
+          });
         },
         onFinal: (parsed) => {
           finalData = parsed;
@@ -919,7 +1015,10 @@
         if (eventName === "node_complete") {
           handleStreamNodeComplete(parsed, payload, statusEl);
         } else if (eventName === "answer_delta") {
-          document.getElementById("answer-body").textContent += parsed.delta || "";
+          streamedAnswerText += parsed.delta || "";
+          renderAnswerMarkdown(answerBody, streamedAnswerText, {
+            clickableCitations: false,
+          });
         } else if (eventName === "final") {
           finalData = parsed;
         }

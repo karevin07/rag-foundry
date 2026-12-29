@@ -280,6 +280,7 @@
             snapshot,
             lex,
             chunks: preparedChunks,
+            chunkZhSummaries: snapshot.chunk_zh_summaries || {},
             traces: (snapshot.seed_traces || []).slice(),
           };
           return state;
@@ -636,7 +637,38 @@
     return { sufficient, reason };
   }
 
-  function cleanCandidateLine(rawPart) {
+  const WANTS_CODE_RE = /\b(?:command|cli|sql|syntax)\b/i;
+  const BULLET_LINE_RE = /^\s*(?:[-*]|\d+\.)\s+/;
+  const TRAILING_INCLUDING_RE = /,?\s+including\s*[:：]\s*$/i;
+  const CODE_LINE_RE =
+    /^(?:SET\s+LOCAL\b|WITH\s*\(|CREATE\s+(?:INDEX|TABLE)\b|ALTER\s+TABLE\b|SELECT\s+|FROM\s+|WHERE\s+|ON\s+[a-zA-Z_]|USING\s+[a-zA-Z_]|HTTP\/\d\.\d\b|kafka-[a-z-]+|nimbus-[a-z-]+\s+\S|\{\s*")/i;
+  const DEDUP_STRIP_RE = /[^a-z0-9\u4e00-\u9fff]+/g;
+
+  function startsInCodeFence(lines) {
+    const fences = lines
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("```") || line.startsWith("~~~"));
+    return fences.length % 2 === 1 && (fences[0] === "```" || fences[0] === "~~~");
+  }
+
+  function normalizeSentenceEnding(text, isZh) {
+    const cleaned = String(text || "")
+      .trim()
+      .replace(/[.;:,；：，\s]+$/, "");
+    if (!cleaned) return "";
+    if (isZh) {
+      return /[。！？]$/.test(cleaned) ? cleaned : `${cleaned}。`;
+    }
+    return /[.!?]$/.test(cleaned) ? cleaned : `${cleaned}.`;
+  }
+
+  function dedupKey(text) {
+    return String(text || "")
+      .toLowerCase()
+      .replace(DEDUP_STRIP_RE, "");
+  }
+
+  function cleanCandidateLine(rawPart, wantsCode = false) {
     const stripped = String(rawPart || "").trim();
     if (!stripped) return null;
     if (SECTION_LINE_RE.test(stripped)) return null;
@@ -647,8 +679,12 @@
       const inner = stripped.replace(/[|\s]/g, "");
       if (inner && /^[-:]+$/.test(inner)) return null;
     }
+    if (!wantsCode) {
+      if (CODE_LINE_RE.test(stripped)) return null;
+      if (stripped.endsWith("\\")) return null;
+    }
 
-    let cleaned = stripped.replace(/^\s*[-*]\s+/, "").trim();
+    let cleaned = stripped.replace(/^\s*(?:[-*]|\d+\.)\s+/, "").trim();
     cleaned = cleaned.replace(/^\s*#+\s+/, "").trim();
     if (cleaned.startsWith("|") && cleaned.endsWith("|")) {
       const cells = cleaned
@@ -657,8 +693,13 @@
         .map((c) => c.trim())
         .filter(Boolean);
       if (cells.length < 2) return null;
+      if (!cleaned.includes("`") && !cleaned.includes("**") && !/\d/.test(cleaned)) return null;
       cleaned = cells.join(" — ");
     }
+    cleaned = cleaned.replace(TRAILING_INCLUDING_RE, "").trim();
+    if (cleaned.endsWith(":") || cleaned.endsWith("：")) return null;
+    const backticks = (cleaned.match(/`/g) || []).length;
+    if (backticks % 2 === 1) return null;
     if (cleaned.length < 18) return null;
     return cleaned;
   }
@@ -686,81 +727,114 @@
     while ((spMatch = zhShortParamRe.exec(loweredQuery)) !== null) {
       shortParams.add(spMatch[1]);
     }
-    const wantsCode = ["command", "cli", "sql", "syntax"].some((cue) => loweredQuery.includes(cue));
+    const isZh = containsCjk(query);
+    const wantsCode = WANTS_CODE_RE.test(query) || ["指令", "語法"].some((cue) => query.includes(cue));
 
     const candidates = [];
-    const seenLines = new Set();
+    const seenKeys = new Set();
+
+    function scoreCandidate(cleaned, blockRank, rankScale = 0.7, rankStep = 0.12) {
+      const partTerms = new Set(extractSalientTokens(cleaned, true));
+      const partConcepts = canonicalConcepts(cleaned);
+      const termHits = intersectSets(queryTerms, partTerms);
+      const conceptHits = intersectSets(queryConcepts, partConcepts);
+      const upperCleaned = cleaned.toUpperCase();
+      const lowerCleaned = cleaned.toLowerCase();
+
+      const idBonus = queryIds.some((qid) => upperCleaned.includes(qid)) ? 2.8 : 0;
+      const keyBonus = 1.6 * queryKeys.filter((k) => lowerCleaned.includes(k)).length;
+      const acronymBonus =
+        1.6 *
+        queryAcronyms.filter((acr) => new RegExp(`\\b${escapeRegExp(acr)}\\b`).test(cleaned))
+          .length;
+      const paramBonus = Array.from(shortParams).some((p) =>
+        new RegExp(`\\b${escapeRegExp(p)}\\s*=`).test(lowerCleaned)
+      )
+        ? 1.8
+        : 0;
+
+      if (
+        termHits === 0 &&
+        conceptHits === 0 &&
+        idBonus === 0 &&
+        keyBonus === 0 &&
+        acronymBonus === 0 &&
+        paramBonus === 0
+      ) {
+        return null;
+      }
+
+      const factBonus = FACT_SIGNAL_RE.test(cleaned) ? 0.85 : 0;
+      const rankBonus = Math.max(0, rankScale - blockRank * rankStep);
+      return (
+        termHits * 1.3 +
+        conceptHits * 0.85 +
+        idBonus +
+        keyBonus +
+        acronymBonus +
+        paramBonus +
+        factBonus +
+        rankBonus
+      );
+    }
 
     chunks.forEach((chunk, blockRank) => {
-      let inCodeFence = false;
-      chunk.content.split(/\r?\n/).forEach((rawLine) => {
+      const zhSummaryLines = isZh ? state.chunkZhSummaries[chunk.citation_id] : null;
+      if (Array.isArray(zhSummaryLines) && zhSummaryLines.length) {
+        zhSummaryLines.forEach((rawSummary) => {
+          const cleaned = String(rawSummary || "").trim();
+          if (!cleaned || cleaned.endsWith(":") || cleaned.endsWith("：")) return;
+          const key = dedupKey(cleaned);
+          if (!key || seenKeys.has(key)) return;
+          seenKeys.add(key);
+          const score = scoreCandidate(cleaned, blockRank, 1.15, 0.22);
+          if (score !== null) {
+            candidates.push({
+              score,
+              docId: chunk.doc_id,
+              citationId: chunk.citation_id,
+              text: cleaned,
+            });
+          }
+        });
+        return;
+      }
+
+      const bodyLines = chunk.content.split(/\r?\n/);
+      let inCodeFence = startsInCodeFence(bodyLines);
+      bodyLines.forEach((rawLine) => {
         const trimmed = rawLine.trim();
         if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
           inCodeFence = !inCodeFence;
           return;
         }
-        const parts = inCodeFence ? [rawLine] : rawLine.split(SENTENCE_SPLIT_RE);
+        if (inCodeFence && !wantsCode) return;
+        const parts =
+          inCodeFence || (BULLET_LINE_RE.test(rawLine) && rawLine.length <= 340)
+            ? [rawLine]
+            : rawLine.split(SENTENCE_SPLIT_RE);
         parts.forEach((part) => {
-          const cleaned = cleanCandidateLine(part);
-          if (!cleaned || seenLines.has(cleaned)) return;
-          seenLines.add(cleaned);
-
-          const partTerms = new Set(extractSalientTokens(cleaned, true));
-          const partConcepts = canonicalConcepts(cleaned);
-          const termHits = intersectSets(queryTerms, partTerms);
-          const conceptHits = intersectSets(queryConcepts, partConcepts);
-          const upperCleaned = cleaned.toUpperCase();
-          const lowerCleaned = cleaned.toLowerCase();
-
-          const idBonus = queryIds.some((qid) => upperCleaned.includes(qid)) ? 2.8 : 0;
-          const keyBonus = 1.6 * queryKeys.filter((k) => lowerCleaned.includes(k)).length;
-          const acronymBonus =
-            1.6 *
-            queryAcronyms.filter((acr) => new RegExp(`\\b${escapeRegExp(acr)}\\b`).test(cleaned))
-              .length;
-          const paramBonus = Array.from(shortParams).some((p) =>
-            new RegExp(`\\b${escapeRegExp(p)}\\s*=`).test(lowerCleaned)
-          )
-            ? 1.8
-            : 0;
-
-          if (
-            termHits === 0 &&
-            conceptHits === 0 &&
-            idBonus === 0 &&
-            keyBonus === 0 &&
-            acronymBonus === 0 &&
-            paramBonus === 0
-          ) {
-            return;
+          const cleaned = cleanCandidateLine(part, wantsCode);
+          if (!cleaned) return;
+          const key = dedupKey(cleaned);
+          if (!key || seenKeys.has(key)) return;
+          seenKeys.add(key);
+          const score = scoreCandidate(cleaned, blockRank);
+          if (score !== null) {
+            candidates.push({
+              score,
+              docId: chunk.doc_id,
+              citationId: chunk.citation_id,
+              text: cleaned,
+            });
           }
-
-          const factBonus = FACT_SIGNAL_RE.test(cleaned) ? 0.85 : 0;
-          const codePenalty = inCodeFence && !wantsCode ? -0.95 : 0;
-          const rankBonus = Math.max(0, 0.7 - blockRank * 0.12);
-          const score =
-            termHits * 1.3 +
-            conceptHits * 0.85 +
-            idBonus +
-            keyBonus +
-            acronymBonus +
-            paramBonus +
-            factBonus +
-            codePenalty +
-            rankBonus;
-
-          candidates.push({
-            score,
-            docId: chunk.doc_id,
-            citationId: chunk.citation_id,
-            text: cleaned,
-          });
         });
       });
     });
 
     candidates.sort((a, b) => b.score - a.score);
 
+    const maxBullets = isZh ? 4 : 5;
     const selected = [];
     const usedDocs = new Set();
     const topScore = candidates.length ? candidates[0].score : 0;
@@ -773,38 +847,54 @@
       if (selected.length >= 3) break;
     }
 
-    if (selected.length < 6) {
-      const usedTexts = new Set(selected.map((s) => s.text));
+    if (selected.length < maxBullets) {
+      const usedKeys = new Set(selected.map((s) => dedupKey(s.text)));
       for (const item of candidates) {
-        if (usedTexts.has(item.text)) continue;
+        const key = dedupKey(item.text);
+        if (usedKeys.has(key)) continue;
+        if (isZh && selected.length >= 3 && item.score < topScore * 0.35) continue;
         selected.push(item);
-        usedTexts.add(item.text);
-        if (selected.length >= 6) break;
+        usedKeys.add(key);
+        if (selected.length >= maxBullets) break;
       }
-    }
-
-    const isZh = containsCjk(query);
-    if (!selected.length) {
-      const first = chunks[0];
-      let fallback = "";
-      for (const rawLine of first.content.split(/\r?\n/)) {
-        const cleaned = cleanCandidateLine(rawLine);
-        if (cleaned) {
-          fallback = cleaned.slice(0, 260);
-          break;
-        }
-      }
-      if (!fallback) fallback = first.content.trim().slice(0, 260);
-      const header = isZh ? "根據檢索到的 Nimbus 技術文件：" : "Based on the retrieved documentation:";
-      return `${header}\n- ${fallback} [${first.citation_id}]`;
     }
 
     const intro = isZh
-      ? "根據您有權存取的 Nimbus 技術文件，整理關鍵規範與原文依據如下："
+      ? "根據您有權存取的 Nimbus 技術文件，重點整理如下："
       : "Based on the retrieved Nimbus documentation:";
+
+    if (!selected.length) {
+      const first = chunks[0];
+      const zhFallback = isZh ? state.chunkZhSummaries[first.citation_id] : null;
+      let fallback = "";
+      if (Array.isArray(zhFallback) && zhFallback.length) {
+        fallback = zhFallback[0];
+      } else {
+        const bodyLines = first.content.split(/\r?\n/);
+        let inCodeFence = startsInCodeFence(bodyLines);
+        for (const rawLine of bodyLines) {
+          const trimmed = rawLine.trim();
+          if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+            inCodeFence = !inCodeFence;
+            continue;
+          }
+          if (inCodeFence && !wantsCode) continue;
+          const cleaned = cleanCandidateLine(rawLine, wantsCode);
+          if (cleaned) {
+            fallback = cleaned.slice(0, 260);
+            break;
+          }
+        }
+      }
+      if (!fallback) fallback = first.content.trim().slice(0, 260);
+      const ending = normalizeSentenceEnding(fallback, containsCjk(fallback));
+      return `${intro}\n- ${ending} [${first.citation_id}]`;
+    }
+
     const lines = [intro];
     selected.forEach((item) => {
-      lines.push(`- ${item.text.replace(/\.+$/, "")}. [${item.citationId}]`);
+      const ending = normalizeSentenceEnding(item.text, containsCjk(item.text));
+      lines.push(`- ${ending} [${item.citationId}]`);
     });
     return lines.join("\n");
   }
@@ -1026,10 +1116,11 @@
       const tAbs = performance.now();
       abstained = true;
       abstentionReason = grade.reason;
-      answer = containsCjk(query)
-        ? `無法從您目前權限可存取的技術文件中找到足夠依據來回答此問題（為避免幻覺已明確拒答）。原因：${grade.reason}`
-        : "I cannot answer this question from the documentation you are authorized to access. " +
-          `Reason: ${grade.reason}`;
+      answer =
+        containsCjk(query) || containsCjk(standaloneQuery)
+          ? `無法從您目前權限可存取的技術文件中找到足夠依據來回答此問題（為避免幻覺已明確拒答）。原因：${grade.reason}`
+          : "I cannot answer this question from the documentation you are authorized to access. " +
+            `Reason: ${grade.reason}`;
       recordStep("abstain", performance.now() - tAbs, 0, 0, {
         standalone_query: standaloneQuery,
         rewritten_query: rewrittenQuery,
