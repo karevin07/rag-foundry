@@ -81,6 +81,8 @@ def test_export_static_demo_structure_and_snapshot(tmp_path: Path) -> None:
     assert len(lexicon["stopwords"]) > 20
     assert len(lexicon["brand_noise_words"]) > 10
     assert len(lexicon["concept_groups"]) >= 10
+    chunk_ids = {c["citation_id"] for c in snapshot["chunks"]}
+    assert set(snapshot["chunk_zh_summaries"].keys()) == chunk_ids
 
     eval_runs = snapshot["eval_latest"]["runs"]
     assert [r["mode"] for r in eval_runs] == [

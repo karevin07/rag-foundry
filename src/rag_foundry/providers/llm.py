@@ -22,6 +22,7 @@ from rag_foundry.providers.text_features import (
     extract_identifiers,
     extract_salient_tokens,
 )
+from rag_foundry.providers.zh_summaries import CHUNK_ZH_SUMMARIES
 
 _CHUNK_BLOCK_RE = re.compile(
     r"--- CHUNK \[([a-zA-Z0-9][a-zA-Z0-9._-]*#\d+)\]"
@@ -33,6 +34,16 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _FACT_SIGNAL_RE = re.compile(r"(?:\d|%|\$=|=\s*\S|\$[0-9]|[A-Z]{2,}-[A-Z0-9]+|[a-z]+_[a-z]+)")
 _SECTION_LINE_RE = re.compile(r"^Section:\s*(.*)$", re.IGNORECASE)
 _HISTORY_SECTION_RE = re.compile(r"HISTORY:\n(.*?)\n\nQUERY:", re.DOTALL)
+_DEDUP_STRIP_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff]+")
+_WANTS_CODE_RE = re.compile(r"\b(?:command|cli|sql|syntax)\b", re.IGNORECASE)
+_TRAILING_INCLUDING_RE = re.compile(r",?\s+including\s*[:：]\s*$", re.IGNORECASE)
+_CODE_LINE_RE = re.compile(
+    r"^(?:SET\s+LOCAL\b|WITH\s*\(|CREATE\s+(?:INDEX|TABLE)\b|ALTER\s+TABLE\b|"
+    r"SELECT\s+|FROM\s+|WHERE\s+|ON\s+[a-zA-Z_]|USING\s+[a-zA-Z_]|"
+    r"HTTP/\d\.\d\b|kafka-[a-z-]+|nimbus-[a-z-]+\s+\S|\{\s*\")",
+    re.IGNORECASE,
+)
+_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*]|\d+\.)\s+")
 
 
 @dataclass
@@ -121,8 +132,29 @@ def _contextualize_query_offline(query: str, history_block: str) -> str:
     return contextualize_followup_query(query, history_block)
 
 
-def _clean_candidate_line(raw_part: str) -> str | None:
-    """Normalize a candidate evidence line and reject headers/fences/comments."""
+def _starts_in_code_fence(lines: list[str]) -> bool:
+    """Detect chunks whose overlap starts inside an unclosed fenced code block."""
+    fences = [line.strip() for line in lines if line.strip().startswith(("```", "~~~"))]
+    return len(fences) % 2 == 1 and fences[0] in ("```", "~~~")
+
+
+def _normalize_sentence_ending(text: str, *, is_zh: bool = False) -> str:
+    """Strip duplicate trailing punctuation and append a single appropriate sentence terminator."""
+    cleaned = re.sub(r"[.;:,；：，\s]+$", "", text.strip())
+    if not cleaned:
+        return ""
+    if is_zh:
+        return cleaned if cleaned.endswith(("。", "！", "？")) else f"{cleaned}。"
+    return cleaned if cleaned.endswith((".", "!", "?")) else f"{cleaned}."
+
+
+def _dedup_key(text: str) -> str:
+    """Build a normalized key to suppress near-duplicate sentences from chunk overlaps."""
+    return _DEDUP_STRIP_RE.sub("", text.lower())
+
+
+def _clean_candidate_line(raw_part: str, *, wants_code: bool = False) -> str | None:
+    """Normalize a candidate evidence line and reject headers/fences/code fragments/lead-ins."""
     stripped = raw_part.strip()
     if not stripped:
         return None
@@ -136,16 +168,28 @@ def _clean_candidate_line(raw_part: str) -> str | None:
         return None
     if stripped.startswith("|") and set(stripped.replace("|", "").replace(" ", "")) <= {"-", ":"}:
         return None
+    if not wants_code:
+        if _CODE_LINE_RE.match(stripped):
+            return None
+        if stripped.endswith("\\"):
+            return None
 
-    cleaned = re.sub(r"^\s*[-*]\s+", "", stripped).strip()
+    cleaned = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", stripped).strip()
     cleaned = re.sub(r"^\s*#+\s+", "", cleaned).strip()
-    # Convert markdown table data rows into readable comma-separated text.
+    # Convert markdown table data rows into readable dash-separated text, skipping plain headers.
     if cleaned.startswith("|") and cleaned.endswith("|"):
         cells = [cell.strip() for cell in cleaned.strip("|").split("|") if cell.strip()]
         if len(cells) < 2:
             return None
+        if not any(marker in cleaned for marker in ("`", "**")) and not re.search(r"\d", cleaned):
+            return None
         cleaned = " — ".join(cells)
 
+    cleaned = _TRAILING_INCLUDING_RE.sub("", cleaned).strip()
+    if cleaned.endswith((":", "：")):
+        return None
+    if cleaned.count("`") % 2 == 1:
+        return None
     if len(cleaned) < 18:
         return None
     return cleaned
@@ -291,70 +335,97 @@ class GroundedMockChatModel(BaseChatModel):
         short_params.update(
             re.findall(r"(?<![a-z0-9])([a-z])\s*(?:與|和|及|跟|參數|數值|值)", query.lower())
         )
-        wants_code = any(cue in query.lower() for cue in ("command", "cli", "sql", "syntax"))
+        is_zh = contains_cjk(query)
+        wants_code = bool(_WANTS_CODE_RE.search(query)) or any(
+            cue in query for cue in ("指令", "語法")
+        )
 
         candidates: list[tuple[float, str, str, str]] = []
-        seen_lines: set[str] = set()
+        seen_keys: set[str] = set()
+
+        def score_candidate(
+            cleaned: str, block_rank: int, *, rank_scale: float = 0.70, rank_step: float = 0.12
+        ) -> float | None:
+            part_terms = set(extract_salient_tokens(cleaned, drop_brand_noise=True))
+            part_concepts = canonical_concepts(cleaned)
+            term_hits = len(query_terms & part_terms)
+            concept_hits = len(query_concepts & part_concepts)
+            id_bonus = 2.8 if any(qid in cleaned.upper() for qid in query_ids) else 0.0
+            key_bonus = 1.6 * sum(1 for key in query_keys if key in cleaned.lower())
+            acronym_bonus = 1.6 * sum(
+                1 for acr in query_acronyms if re.search(rf"\b{re.escape(acr)}\b", cleaned)
+            )
+            param_bonus = (
+                1.8
+                if any(re.search(rf"\b{re.escape(p)}\s*=", cleaned.lower()) for p in short_params)
+                else 0.0
+            )
+            if (
+                term_hits == 0
+                and concept_hits == 0
+                and id_bonus == 0.0
+                and key_bonus == 0.0
+                and acronym_bonus == 0.0
+                and param_bonus == 0.0
+            ):
+                return None
+            fact_bonus = 0.85 if _FACT_SIGNAL_RE.search(cleaned) else 0.0
+            rank_bonus = max(0.0, rank_scale - block_rank * rank_step)
+            return (
+                term_hits * 1.3
+                + concept_hits * 0.85
+                + id_bonus
+                + key_bonus
+                + acronym_bonus
+                + param_bonus
+                + fact_bonus
+                + rank_bonus
+            )
 
         for block_rank, block in enumerate(blocks):
-            in_code_fence = False
-            for raw_line in block.body.splitlines():
+            zh_summary_lines = CHUNK_ZH_SUMMARIES.get(block.citation_id) if is_zh else None
+            if zh_summary_lines:
+                for raw_summary in zh_summary_lines:
+                    cleaned = raw_summary.strip()
+                    if not cleaned or cleaned.endswith((":", "：")):
+                        continue
+                    key = _dedup_key(cleaned)
+                    if not key or key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    score = score_candidate(cleaned, block_rank, rank_scale=1.15, rank_step=0.22)
+                    if score is not None:
+                        candidates.append((score, block.doc_id, block.citation_id, cleaned))
+                continue
+
+            body_lines = block.body.splitlines()
+            in_code_fence = _starts_in_code_fence(body_lines)
+            for raw_line in body_lines:
                 stripped_line = raw_line.strip()
                 if stripped_line.startswith("```") or stripped_line.startswith("~~~"):
                     in_code_fence = not in_code_fence
                     continue
-                parts = [raw_line] if in_code_fence else _SENTENCE_SPLIT_RE.split(raw_line)
+                if in_code_fence and not wants_code:
+                    continue
+                if in_code_fence or (_BULLET_LINE_RE.match(raw_line) and len(raw_line) <= 340):
+                    parts = [raw_line]
+                else:
+                    parts = _SENTENCE_SPLIT_RE.split(raw_line)
                 for part in parts:
-                    cleaned = _clean_candidate_line(part)
-                    if cleaned is None or cleaned in seen_lines:
+                    cleaned = _clean_candidate_line(part, wants_code=wants_code)
+                    if cleaned is None:
                         continue
-                    seen_lines.add(cleaned)
-
-                    part_terms = set(extract_salient_tokens(cleaned, drop_brand_noise=True))
-                    part_concepts = canonical_concepts(cleaned)
-                    term_hits = len(query_terms & part_terms)
-                    concept_hits = len(query_concepts & part_concepts)
-                    id_bonus = 2.8 if any(qid in cleaned.upper() for qid in query_ids) else 0.0
-                    key_bonus = 1.6 * sum(1 for key in query_keys if key in cleaned.lower())
-                    acronym_bonus = 1.6 * sum(
-                        1 for acr in query_acronyms if re.search(rf"\b{re.escape(acr)}\b", cleaned)
-                    )
-                    param_bonus = (
-                        1.8
-                        if any(
-                            re.search(rf"\b{re.escape(p)}\s*=", cleaned.lower())
-                            for p in short_params
-                        )
-                        else 0.0
-                    )
-                    if (
-                        term_hits == 0
-                        and concept_hits == 0
-                        and id_bonus == 0.0
-                        and key_bonus == 0.0
-                        and acronym_bonus == 0.0
-                        and param_bonus == 0.0
-                    ):
+                    key = _dedup_key(cleaned)
+                    if not key or key in seen_keys:
                         continue
-
-                    fact_bonus = 0.85 if _FACT_SIGNAL_RE.search(cleaned) else 0.0
-                    code_penalty = -0.95 if (in_code_fence and not wants_code) else 0.0
-                    rank_bonus = max(0.0, 0.70 - block_rank * 0.12)
-                    score = (
-                        term_hits * 1.3
-                        + concept_hits * 0.85
-                        + id_bonus
-                        + key_bonus
-                        + acronym_bonus
-                        + param_bonus
-                        + fact_bonus
-                        + code_penalty
-                        + rank_bonus
-                    )
-                    candidates.append((score, block.doc_id, block.citation_id, cleaned))
+                    seen_keys.add(key)
+                    score = score_candidate(cleaned, block_rank)
+                    if score is not None:
+                        candidates.append((score, block.doc_id, block.citation_id, cleaned))
 
         candidates.sort(key=lambda item: item[0], reverse=True)
 
+        max_bullets = 4 if is_zh else 5
         selected: list[tuple[str, str, str]] = []
         used_docs: set[str] = set()
         top_score = candidates[0][0] if candidates else 0.0
@@ -369,44 +440,59 @@ class GroundedMockChatModel(BaseChatModel):
             if len(selected) >= 3:
                 break
 
-        # Second pass: fill up to 6 statements with remaining highest-scoring facts.
-        if len(selected) < 6:
-            selected_texts = {item[2] for item in selected}
-            for _score, doc_id, citation_id, text in candidates:
-                if text in selected_texts:
+        # Second pass: add remaining highest-scoring facts up to max_bullets.
+        if len(selected) < max_bullets:
+            selected_keys = {_dedup_key(item[2]) for item in selected}
+            for score, doc_id, citation_id, text in candidates:
+                key = _dedup_key(text)
+                if key in selected_keys:
+                    continue
+                if is_zh and len(selected) >= 3 and score < top_score * 0.35:
                     continue
                 selected.append((doc_id, citation_id, text))
-                selected_texts.add(text)
-                if len(selected) >= 6:
+                selected_keys.add(key)
+                if len(selected) >= max_bullets:
                     break
 
-        is_zh = contains_cjk(query)
         if not selected:
             first_block = blocks[0]
+            zh_fallback = CHUNK_ZH_SUMMARIES.get(first_block.citation_id) if is_zh else None
             fallback = ""
-            for raw_line in first_block.body.splitlines():
-                candidate = _clean_candidate_line(raw_line)
-                if candidate is not None:
-                    fallback = candidate[:260]
-                    break
+            if zh_fallback:
+                fallback = zh_fallback[0]
+            else:
+                body_lines = first_block.body.splitlines()
+                in_code_fence = _starts_in_code_fence(body_lines)
+                for raw_line in body_lines:
+                    stripped_line = raw_line.strip()
+                    if stripped_line.startswith("```") or stripped_line.startswith("~~~"):
+                        in_code_fence = not in_code_fence
+                        continue
+                    if in_code_fence and not wants_code:
+                        continue
+                    candidate = _clean_candidate_line(raw_line, wants_code=wants_code)
+                    if candidate is not None:
+                        fallback = candidate[:260]
+                        break
             if not fallback:
                 fallback = first_block.body.strip()[:260]
             header = (
-                "根據檢索到的 Nimbus 技術文件："
+                "根據您有權存取的 Nimbus 技術文件，重點整理如下："
                 if is_zh
                 else "Based on the retrieved documentation:"
             )
-            return f"{header}\n- {fallback} [{first_block.citation_id}]"
+            ending = _normalize_sentence_ending(fallback, is_zh=contains_cjk(fallback))
+            return f"{header}\n- {ending} [{first_block.citation_id}]"
 
         intro = (
-            "根據您有權存取的 Nimbus 技術文件，整理關鍵規範與原文依據如下："
+            "根據您有權存取的 Nimbus 技術文件，重點整理如下："
             if is_zh
             else "Based on the retrieved Nimbus documentation:"
         )
         lines = [intro]
         for _doc_id, citation_id, sentence in selected:
-            compact = sentence.rstrip(".")
-            lines.append(f"- {compact}. [{citation_id}]")
+            ending = _normalize_sentence_ending(sentence, is_zh=contains_cjk(sentence))
+            lines.append(f"- {ending} [{citation_id}]")
         return "\n".join(lines)
 
     def _generate(

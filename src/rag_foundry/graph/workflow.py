@@ -383,7 +383,7 @@ def build_rag_graph(
     def abstain(state: RAGState) -> dict[str, Any]:
         t0 = time.perf_counter()
         reason = state.get("grade_reason") or "Insufficient grounded evidence in accessible corpus."
-        if contains_cjk(state.get("query", "")):
+        if contains_cjk(state.get("query", "")) or contains_cjk(state.get("standalone_query", "")):
             answer = (
                 "無法從您目前權限可存取的技術文件中找到足夠依據來回答此問題"
                 f"（為避免幻覺已明確拒答）。原因：{reason}"

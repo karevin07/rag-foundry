@@ -28,6 +28,7 @@ from rag_foundry.providers.text_features import (
     extract_salient_tokens,
     stem_token,
 )
+from rag_foundry.providers.zh_summaries import CHUNK_ZH_SUMMARIES
 from rag_foundry.retrieval.hybrid import InMemoryHybridRetriever
 from rag_foundry.retrieval.reranker import HeuristicReranker
 
@@ -272,6 +273,7 @@ def export_static_demo(
             "zh_followup_prefixes": list(ZH_FOLLOWUP_PREFIXES),
             "zh_followup_pronouns": list(ZH_FOLLOWUP_PRONOUNS),
         },
+        "chunk_zh_summaries": {cid: list(lines) for cid, lines in CHUNK_ZH_SUMMARIES.items()},
         "eval_latest": {
             "run_group_id": eval_payload["run_group_id"],
             "runs": eval_runs_compact,

@@ -106,8 +106,15 @@ def test_mock_generator_strips_section_headers_and_extracts_facts() -> None:
         "QUERY: What m and ef_search values are standardized for pgvector HNSW?\n\n"
         "--- CHUNK [nim-adr-pgvector#4] (vec=0.4500, fts=0.5200, rrf=0.0320, rerank=0.8100) ---\n"
         "Section: ADR-007 > Decision > pgvector HNSW parameters\n"
-        "- m = 16 balances graph connectivity and RAM footprint (~1.5x vector storage).\n"
-        "- hnsw.ef_search = 100 provides >95% Recall@10 over filtered subsets.\n"
+        "We standardize on **PostgreSQL 16 + `pgvector` HNSW** with the following parameters:\n\n"
+        "```sql\n"
+        "CREATE INDEX ix_document_chunks_embedding_hnsw\n"
+        "ON document_chunks\n"
+        "WITH (m = 16, ef_construction = 64);\n"
+        "SET LOCAL hnsw.ef_search = 100;\n"
+        "```\n\n"
+        "- `m = 16` balances graph connectivity and RAM footprint (~1.5x vector storage).\n"
+        "- `hnsw.ef_search = 100` provides >95% Recall@10 over filtered subsets.\n"
         "--- END CHUNK ---"
     )
     reply = model.invoke(
@@ -118,9 +125,38 @@ def test_mock_generator_strips_section_headers_and_extracts_facts() -> None:
     )
     text = str(reply.content)
     assert "Section:" not in text
+    assert "SET LOCAL" not in text
+    assert "WITH (" not in text
+    assert "CREATE INDEX" not in text
+    assert "parameters:" not in text
+    assert ":." not in text
+    assert ";." not in text
+    assert ".." not in text
     assert "m = 16" in text
     assert "hnsw.ef_search = 100" in text
     assert "[nim-adr-pgvector#4]" in text
+
+
+def test_mock_generator_skips_mid_fence_overlap_fragments() -> None:
+    model = GroundedMockChatModel()
+    evidence = (
+        "QUERY: What is the compaction concurrency cap?\n\n"
+        "--- CHUNK [nim-arch-lakehouse#5] (vec=0.4500, fts=0.5200, rrf=0.0320, rerank=0.8100) ---\n"
+        "Section: Lakehouse > Compaction\n"
+        "500\n  target_file_size_mb: 256\n  max_concurrent_tasks: 8\n```\n\n"
+        "Compaction concurrency is capped at **8 concurrent tasks** per warehouse cluster.\n"
+        "--- END CHUNK ---"
+    )
+    reply = model.invoke(
+        [
+            SystemMessage(content="[TASK:GENERATE] Cite facts accurately."),
+            HumanMessage(content=evidence),
+        ]
+    )
+    text = str(reply.content)
+    assert "target_file_size_mb" not in text
+    assert "8 concurrent tasks" in text
+    assert "[nim-arch-lakehouse#5]" in text
 
 
 class _MalformedRerankLLM:
